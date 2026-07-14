@@ -14,18 +14,43 @@ test("未登录访问支出页面会跳转到登录页", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "支出明细" })).toHaveCount(0);
 });
 
-test("注册、刷新保持登录、退出和重新登录形成完整闭环", async ({ page }) => {
+test("邮箱确认前禁止登录，确认后可保持会话、退出并重新登录", async ({
+  page,
+}, testInfo) => {
   const suffix = randomBytes(8).toString("hex");
-  const email = `signup-e2e-${suffix}@example.invalid`;
+  const email = `confirmation-e2e-${suffix}@example.invalid`;
   const password = randomBytes(24).toString("base64url");
   const admin = createAdminSupabaseClient();
+  const baseURL = String(testInfo.project.use.baseURL);
+  const { data: linkData, error: linkError } = await admin.auth.admin.generateLink({
+    email,
+    options: {
+      redirectTo: new URL("/login?confirmed=1", baseURL).toString(),
+    },
+    password,
+    type: "signup",
+  });
+
+  if (linkError) {
+    throw new Error(`无法生成测试确认链接：${linkError.message}`);
+  }
 
   try {
     await page.goto("/login");
-    await page.getByLabel("注册邮箱").fill(email);
-    await page.getByLabel("注册密码").fill(password);
-    await page.getByRole("button", { name: "创建账号" }).click();
+    await page.getByLabel("登录邮箱").fill(email);
+    await page.getByLabel("登录密码").fill(password);
+    await page.getByRole("button", { name: "登录并进入" }).click();
 
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByRole("status")).toContainText("请先完成邮箱确认");
+
+    await page.goto(linkData.properties.action_link);
+    await expect(page).toHaveURL(/\/login\?confirmed=1/);
+    await expect(page.getByRole("status")).toContainText("邮箱已经确认");
+
+    await page.getByLabel("登录邮箱").fill(email);
+    await page.getByLabel("登录密码").fill(password);
+    await page.getByRole("button", { name: "登录并进入" }).click();
     await expect(page).toHaveURL("/");
     await expect(page.getByText(email, { exact: true })).toBeVisible();
 

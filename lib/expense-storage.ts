@@ -1,6 +1,8 @@
 import { expenseCategories, type Expense, type ExpenseCategory } from "@/types/expense";
 
 export const EXPENSE_STORAGE_KEY = "personal-expenditure-tracker:v1";
+const EXPENSE_IMPORT_RECEIPT_KEY =
+  "personal-expenditure-tracker:cloud-import-receipts:v1";
 
 interface ExpenseStorageV1 {
   version: 1;
@@ -16,7 +18,13 @@ export type ExpenseStorageReadResult =
       expenses: Expense[];
       migrated: boolean;
       recovered: boolean;
+      sourceFingerprint: string;
     };
+
+interface ExpenseImportReceiptsV1 {
+  version: 1;
+  users: Record<string, string>;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -44,7 +52,11 @@ function normalizeStoredAmountCents(value: unknown) {
   }
 
   const cents = Math.round(value * 100);
-  if (!Number.isSafeInteger(cents) || Math.abs(value * 100 - cents) > 1e-7) {
+  if (
+    !Number.isSafeInteger(cents) ||
+    cents > 2_147_483_647 ||
+    Math.abs(value * 100 - cents) > 1e-7
+  ) {
     return null;
   }
 
@@ -78,13 +90,33 @@ function normalizeStoredExpense(value: unknown): Expense | null {
     note = legacyNoteParts.join(" · ");
   }
 
+  const normalizedNote = note.trim();
+  if (normalizedNote.length > 500) {
+    return null;
+  }
+
   return {
     id: value.id,
     date: value.date,
-    note: note.trim(),
+    note: normalizedNote,
     category: value.category,
     amountCents,
   };
+}
+
+function fingerprintStorageValue(value: string) {
+  let firstHash = 0x811c9dc5;
+  let secondHash = 0x9e3779b9;
+
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    firstHash = Math.imul(firstHash ^ code, 0x01000193);
+    secondHash = Math.imul(secondHash ^ code, 0x85ebca6b);
+  }
+
+  return `${value.length.toString(36)}-${(firstHash >>> 0).toString(36)}-${(
+    secondHash >>> 0
+  ).toString(36)}`;
 }
 
 function parseStoredExpenses(rawValue: string): ExpenseStorageReadResult {
@@ -120,7 +152,61 @@ function parseStoredExpenses(rawValue: string): ExpenseStorageReadResult {
     expenses,
     migrated,
     recovered: expenses.length !== rawExpenses.length,
+    sourceFingerprint: fingerprintStorageValue(rawValue),
   };
+}
+
+function parseImportReceipts(rawValue: string | null): ExpenseImportReceiptsV1 {
+  if (!rawValue) {
+    return { version: 1, users: {} };
+  }
+
+  try {
+    const value: unknown = JSON.parse(rawValue);
+    if (
+      isRecord(value) &&
+      value.version === 1 &&
+      isRecord(value.users) &&
+      Object.values(value.users).every((fingerprint) => typeof fingerprint === "string")
+    ) {
+      return {
+        version: 1,
+        users: value.users as Record<string, string>,
+      };
+    }
+  } catch {
+    // A damaged receipt must not block access to the original local expenses.
+  }
+
+  return { version: 1, users: {} };
+}
+
+export function hasImportedExpenseStorage(
+  storage: Pick<Storage, "getItem">,
+  userId: string,
+  sourceFingerprint: string,
+) {
+  try {
+    const receipts = parseImportReceipts(storage.getItem(EXPENSE_IMPORT_RECEIPT_KEY));
+    return receipts.users[userId] === sourceFingerprint;
+  } catch {
+    return false;
+  }
+}
+
+export function markExpenseStorageImported(
+  storage: Pick<Storage, "getItem" | "setItem">,
+  userId: string,
+  sourceFingerprint: string,
+) {
+  try {
+    const receipts = parseImportReceipts(storage.getItem(EXPENSE_IMPORT_RECEIPT_KEY));
+    receipts.users[userId] = sourceFingerprint;
+    storage.setItem(EXPENSE_IMPORT_RECEIPT_KEY, JSON.stringify(receipts));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function readExpenseStorage(

@@ -76,6 +76,26 @@ export async function createExpense(
   return toExpense(data);
 }
 
+export async function createExpenses(
+  client: ExpenseClient,
+  expenses: ExpenseInput[],
+) {
+  if (expenses.length === 0) {
+    return [];
+  }
+
+  const { data, error } = await client
+    .from("expenses")
+    .insert(expenses.map(toExpenseMutation))
+    .select(expenseColumns);
+
+  if (error) {
+    throw error;
+  }
+
+  return data.map(toExpense);
+}
+
 export async function updateExpense(
   client: ExpenseClient,
   expenseId: string,

@@ -6,11 +6,17 @@ import { logout } from "@/app/auth/actions";
 import { ExpenseForm } from "@/components/expense-form";
 import {
   createExpense as createExpenseRecord,
+  createExpenses as createExpenseRecords,
   deleteExpense as deleteExpenseRecord,
   listExpenses,
   updateExpense as updateExpenseRecord,
 } from "@/lib/expense-repository";
-import { readExpenseStorage } from "@/lib/expense-storage";
+import {
+  hasImportedExpenseStorage,
+  markExpenseStorageImported,
+  readExpenseStorage,
+  type ExpenseStorageReadResult,
+} from "@/lib/expense-storage";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import {
   expenseCategories,
@@ -61,7 +67,7 @@ const undoDeleteDurationMs = 10_000;
 const expenseSyncChannelName = "personal-expenditure-tracker:cloud-sync";
 
 type LoadStatus = "loading" | "ready" | "error";
-type OperationStatus = "saving" | "deleting" | "restoring";
+type OperationStatus = "saving" | "deleting" | "restoring" | "importing";
 
 function dateFromIso(date: string) {
   return new Date(`${date}T00:00:00Z`);
@@ -80,33 +86,37 @@ function sortExpenses(expenses: Expense[]) {
   );
 }
 
-function getLocalDataNotice() {
+function getLocalDataState(userId: string) {
   const storageResult = readExpenseStorage(window.localStorage);
 
   if (storageResult.kind === "loaded" && storageResult.expenses.length > 0) {
-    return `检测到此浏览器中仍有 ${storageResult.expenses.length} 笔本地支出。当前页面展示账号云端数据，本地数据未被删除，后续可单独迁移。`;
-  }
-  if (storageResult.kind === "invalid") {
-    return "检测到无法读取的旧本地数据。当前页面已安全切换到账号云端数据，旧内容仍原样保留。";
-  }
-  if (storageResult.kind === "unavailable") {
-    return "无法检查此浏览器中的旧本地数据。当前页面展示账号云端数据，未执行任何本地删除操作。";
+    if (
+      hasImportedExpenseStorage(
+        window.localStorage,
+        userId,
+        storageResult.sourceFingerprint,
+      )
+    ) {
+      return null;
+    }
   }
 
-  return null;
+  return storageResult;
 }
 
 interface ExpenseTrackerProps {
   userEmail: string;
+  userId: string;
 }
 
-export function ExpenseTracker({ userEmail }: ExpenseTrackerProps) {
+export function ExpenseTracker({ userEmail, userId }: ExpenseTrackerProps) {
   const supabase = useMemo(() => createBrowserSupabaseClient(), []);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [currentDate, setCurrentDate] = useState("");
   const [loadStatus, setLoadStatus] = useState<LoadStatus>("loading");
   const [loadError, setLoadError] = useState("");
-  const [localDataNotice, setLocalDataNotice] = useState<string | null>(null);
+  const [localDataState, setLocalDataState] =
+    useState<ExpenseStorageReadResult | null>(null);
   const [formState, setFormState] = useState<FormState | null>(null);
   const [isFormDirty, setIsFormDirty] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -156,14 +166,14 @@ export function ExpenseTracker({ userEmail }: ExpenseTrackerProps) {
         return;
       }
       setCurrentDate(getLocalToday());
-      setLocalDataNotice(getLocalDataNotice());
+      setLocalDataState(getLocalDataState(userId));
       void loadCloudExpenses();
     });
 
     return () => {
       cancelled = true;
     };
-  }, [loadCloudExpenses]);
+  }, [loadCloudExpenses, userId]);
 
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") {
@@ -469,6 +479,79 @@ export function ExpenseTracker({ userEmail }: ExpenseTrackerProps) {
     }
   }
 
+  async function handleImportLocalExpenses() {
+    if (
+      localDataState?.kind !== "loaded" ||
+      localDataState.expenses.length === 0 ||
+      operationStatus
+    ) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `将 ${localDataState.expenses.length} 笔本地支出添加到当前账号的云端数据吗？原 localStorage 数据会继续保留。`,
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setOperationStatus("importing");
+    setFeedback(null);
+
+    try {
+      const importedExpenses = await createExpenseRecords(
+        supabase,
+        localDataState.expenses.map(({ amountCents, category, date, note }) => ({
+          amountCents,
+          category,
+          date,
+          note,
+        })),
+      );
+      setExpenses((currentExpenses) =>
+        sortExpenses([...currentExpenses, ...importedExpenses]),
+      );
+
+      const receiptSaved = markExpenseStorageImported(
+        window.localStorage,
+        userId,
+        localDataState.sourceFingerprint,
+      );
+      if (receiptSaved) {
+        setLocalDataState(null);
+      }
+
+      setFeedback({
+        tone: receiptSaved ? "success" : "warning",
+        message: receiptSaved
+          ? `已将 ${importedExpenses.length} 笔本地支出导入云端；原 localStorage 数据仍然保留。`
+          : `已将 ${importedExpenses.length} 笔支出导入云端，但浏览器无法记录导入状态。原数据仍保留，请勿重复导入。`,
+      });
+      announceCloudChange();
+    } catch {
+      setFeedback({
+        tone: "warning",
+        message: "本地支出导入失败，云端列表没有改变，原 localStorage 数据仍然保留。请稍后重试。",
+      });
+    } finally {
+      setOperationStatus(null);
+    }
+  }
+
+  let localDataMessage: string | null = null;
+  if (localDataState?.kind === "loaded" && localDataState.expenses.length > 0) {
+    localDataMessage = `检测到 ${localDataState.expenses.length} 笔可导入的本地支出。导入会添加到当前账号，原 localStorage 数据不会删除。`;
+    if (localDataState.recovered) {
+      localDataMessage += " 无法识别的损坏记录会被跳过。";
+    }
+  } else if (localDataState?.kind === "invalid") {
+    localDataMessage =
+      "检测到无法读取的旧本地数据。当前页面已安全切换到账号云端数据，旧内容仍原样保留。";
+  } else if (localDataState?.kind === "unavailable") {
+    localDataMessage =
+      "无法检查此浏览器中的旧本地数据。当前页面展示账号云端数据，未执行任何本地删除操作。";
+  }
+
   const currentMonthLabel = currentDate
     ? monthFormatter.format(dateFromIso(currentDate))
     : "正在载入";
@@ -523,9 +606,20 @@ export function ExpenseTracker({ userEmail }: ExpenseTrackerProps) {
           </section>
         ) : (
           <>
-            {localDataNotice ? (
+            {localDataMessage ? (
               <div className="local-data-notice" role="note">
-                {localDataNotice}
+                <span>{localDataMessage}</span>
+                {localDataState?.kind === "loaded" &&
+                localDataState.expenses.length > 0 ? (
+                  <button
+                    className="button-secondary local-data-import-button"
+                    disabled={operationStatus !== null}
+                    onClick={() => void handleImportLocalExpenses()}
+                    type="button"
+                  >
+                    {operationStatus === "importing" ? "正在导入…" : "导入到云端"}
+                  </button>
+                ) : null}
               </div>
             ) : null}
 

@@ -266,6 +266,10 @@ select:focus-visible {
 }
 
 .local-data-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
   margin-bottom: 20px;
   padding: 13px 16px;
   border: 1px solid #d6e2d9;
@@ -274,6 +278,12 @@ select:focus-visible {
   color: #4f6257;
   font-size: 0.82rem;
   line-height: 1.55;
+}
+
+.local-data-import-button {
+  min-height: 40px;
+  flex: none;
+  white-space: nowrap;
 }
 
 .auth-page {
@@ -387,6 +397,23 @@ select:focus-visible {
   flex: 1;
   background: var(--line);
   content: "";
+}
+
+.confirmation-help {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.confirmation-help summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.resend-form {
+  padding-top: 2px;
 }
 
 .expense-form-section {
@@ -901,7 +928,13 @@ select:focus-visible {
   }
 
   .local-data-notice {
+    align-items: stretch;
+    flex-direction: column;
     margin-bottom: 16px;
+  }
+
+  .local-data-import-button {
+    width: 100%;
   }
 
   .expense-form-section {

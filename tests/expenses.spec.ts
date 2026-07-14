@@ -380,7 +380,7 @@ test("损坏的本地 JSON 不会影响云端数据或被覆盖", async ({ page 
     .toBe(brokenValue);
 });
 
-test("旧版本地数据会保留并明确提示尚未迁移", async ({ page }) => {
+test("旧版本地数据可以导入云端，刷新后不重复提示且源数据保留", async ({ page }) => {
   const legacyValue = JSON.stringify([
     {
       id: "legacy-001",
@@ -395,17 +395,35 @@ test("旧版本地数据会保留并明确提示尚未迁移", async ({ page }) 
 
   await page.goto("/");
 
-  await expect(page.getByRole("note")).toContainText("仍有 1 笔本地支出");
-  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toHaveCount(0);
+  await expect(page.getByRole("note")).toContainText("1 笔可导入的本地支出");
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("confirm");
+    expect(dialog.message()).toContain("原 localStorage 数据会继续保留");
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "导入到云端" }).click();
+
+  await expect(page.getByRole("status")).toContainText("已将 1 笔本地支出导入云端");
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toBeVisible();
   await expect(
-    page.getByRole("region", { name: "本月总支出" }).getByText("¥551.50", { exact: true }),
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥571.50", { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toBe(legacyValue);
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "导入到云端" })).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥571.50", { exact: true }),
   ).toBeVisible();
   await expect
     .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
     .toBe(legacyValue);
 });
 
-test("部分损坏的本地记录也不会污染云端列表", async ({ page }) => {
+test("部分损坏的本地数据只导入可识别记录", async ({ page }) => {
   const mixedValue = JSON.stringify({
     version: 1,
     expenses: [
@@ -417,13 +435,55 @@ test("部分损坏的本地记录也不会污染云端列表", async ({ page }) 
 
   await page.goto("/");
 
-  await expect(page.getByRole("note")).toContainText("仍有 1 笔本地支出");
+  await expect(page.getByRole("note")).toContainText("1 笔可导入的本地支出");
+  await expect(page.getByRole("note")).toContainText("损坏记录会被跳过");
+  page.once("dialog", async (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "导入到云端" }).click();
+
+  await expect(page.getByRole("status")).toContainText("已将 1 笔本地支出导入云端");
   const expenseList = page.getByRole("list", { name: "支出列表" });
-  await expect(expenseList.getByRole("listitem")).toHaveCount(6);
-  await expect(expenseList.getByText("公交卡")).toHaveCount(0);
+  await expect(expenseList.getByRole("listitem")).toHaveCount(7);
+  await expect(expenseList.getByText("公交卡")).toBeVisible();
   await expect
     .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
     .toBe(mixedValue);
+});
+
+test("本地数据导入失败时不更新云端列表且可以重试", async ({ page }) => {
+  const localValue = JSON.stringify({
+    version: 1,
+    expenses: [
+      {
+        id: "local-import-failure",
+        amount: 18.5,
+        category: "餐饮",
+        date: "2026-07-14",
+        note: "待重试早餐",
+      },
+    ],
+  });
+  await setStoredValue(page, localValue);
+  await page.route("**/rest/v1/expenses**", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  await page.goto("/");
+
+  page.once("dialog", async (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "导入到云端" }).click();
+
+  await expect(page.getByRole("status")).toContainText("本地支出导入失败");
+  await expect(page.getByRole("button", { name: "导入到云端" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    6,
+  );
+  await expect(page.getByText("待重试早餐")).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toBe(localValue);
 });
 
 test("云端首次载入失败时显示错误并支持重试", async ({ page }) => {

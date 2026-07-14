@@ -1,9 +1,12 @@
-import { login, signup } from "./actions";
+import { login, resendSignupConfirmation, signup } from "./actions";
 import { SubmitButton } from "./submit-button";
 
 interface LoginPageProps {
   searchParams: Promise<{
     error?: string;
+    error_code?: string;
+    error_description?: string;
+    confirmed?: string;
     message?: string;
     mode?: string;
   }>;
@@ -11,8 +14,15 @@ interface LoginPageProps {
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
-  const feedback = params.error ?? params.message;
-  const feedbackTone = params.error ? "warning" : "success";
+  const confirmationLinkFailed =
+    Boolean(params.error_code || params.error_description) ||
+    params.error === "access_denied";
+  const feedback = confirmationLinkFailed
+    ? "邮箱确认链接无效或已过期，请重新发送确认邮件。"
+    : params.error ??
+      params.message ??
+      (params.confirmed === "1" ? "邮箱已经确认，现在可以登录。" : undefined);
+  const feedbackTone = params.error || confirmationLinkFailed ? "warning" : "success";
 
   return (
     <main className="auth-page" aria-labelledby="auth-title">
@@ -104,10 +114,30 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               </div>
               <SubmitButton idleLabel="创建账号" pendingLabel="正在注册…" />
             </form>
+
+            <details className="confirmation-help">
+              <summary>没有收到或需要重新发送确认邮件？</summary>
+              <form action={resendSignupConfirmation} className="auth-form resend-form">
+                <div className="form-field">
+                  <label htmlFor="resend-email">注册邮箱</label>
+                  <input
+                    autoComplete="email"
+                    id="resend-email"
+                    name="email"
+                    placeholder="name@example.com"
+                    required
+                    type="email"
+                  />
+                </div>
+                <SubmitButton
+                  idleLabel="重新发送确认邮件"
+                  pendingLabel="正在发送…"
+                />
+              </form>
+            </details>
           </section>
         </div>
       </section>
     </main>
   );
 }
-
