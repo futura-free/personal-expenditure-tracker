@@ -14,7 +14,7 @@ export interface Expense {
   date: string;
   note: string;
   category: ExpenseCategory;
-  amount: number;
+  amountCents: number;
 }
 
 export type ExpenseInput = Omit<Expense, "id">;

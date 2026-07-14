@@ -11,6 +11,7 @@ import {
 interface ExpenseFormProps {
   defaultDate: string;
   initialExpense?: Expense;
+  isSubmitting: boolean;
   onCancel: () => void;
   onDelete?: () => void;
   onDirtyChange: (isDirty: boolean) => void;
@@ -24,7 +25,7 @@ interface FormErrors {
 }
 
 type AmountParseResult =
-  | { ok: true; amount: number }
+  | { ok: true; amountCents: number }
   | { ok: false; message: string };
 
 function parseAmount(amountInput: string): AmountParseResult {
@@ -46,23 +47,34 @@ function parseAmount(amountInput: string): AmountParseResult {
     return { ok: false, message: "金额必须大于 0" };
   }
 
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) {
+  if (cents > BigInt(2_147_483_647)) {
     return { ok: false, message: "金额过大，请输入较小金额" };
   }
 
-  return { ok: true, amount: Number(cents) / 100 };
+  return { ok: true, amountCents: Number(cents) };
+}
+
+function formatAmountInput(amountCents: number) {
+  const wholePart = Math.floor(amountCents / 100);
+  const fractionalPart = amountCents % 100;
+  return fractionalPart === 0
+    ? String(wholePart)
+    : `${wholePart}.${String(fractionalPart).padStart(2, "0")}`;
 }
 
 export function ExpenseForm({
   defaultDate,
   initialExpense,
+  isSubmitting,
   onCancel,
   onDelete,
   onDirtyChange,
   onSubmit,
 }: ExpenseFormProps) {
   const isEditing = Boolean(initialExpense);
-  const initialAmount = initialExpense ? String(initialExpense.amount) : "";
+  const initialAmount = initialExpense
+    ? formatAmountInput(initialExpense.amountCents)
+    : "";
   const initialCategory = initialExpense?.category ?? "";
   const initialDate = initialExpense?.date ?? defaultDate;
   const initialNote = initialExpense?.note ?? "";
@@ -110,7 +122,7 @@ export function ExpenseForm({
     }
 
     onSubmit({
-      amount: amountResult.amount,
+      amountCents: amountResult.amountCents,
       category,
       date,
       note: note.trim(),
@@ -124,12 +136,12 @@ export function ExpenseForm({
           <p className="section-kicker">{isEditing ? "修改记录" : "新记录"}</p>
           <h2 id="expense-form-title">{isEditing ? "编辑支出" : "添加支出"}</h2>
         </div>
-        <button className="text-button" type="button" onClick={onCancel}>
+        <button className="text-button" disabled={isSubmitting} type="button" onClick={onCancel}>
           取消
         </button>
       </div>
 
-      <form noValidate onSubmit={handleSubmit}>
+      <form aria-busy={isSubmitting} noValidate onSubmit={handleSubmit}>
         <div className="expense-form-grid">
           <div className="form-field">
             <label htmlFor="expense-amount">金额</label>
@@ -139,6 +151,7 @@ export function ExpenseForm({
                 aria-describedby={errors.amount ? "expense-amount-error" : undefined}
                 aria-invalid={Boolean(errors.amount)}
                 autoFocus
+                disabled={isSubmitting}
                 id="expense-amount"
                 inputMode="decimal"
                 onChange={(event) => {
@@ -164,6 +177,7 @@ export function ExpenseForm({
               aria-describedby={errors.category ? "expense-category-error" : undefined}
               aria-invalid={Boolean(errors.category)}
               id="expense-category"
+              disabled={isSubmitting}
               onChange={(event) => {
                 const nextCategory = event.target.value as ExpenseCategory | "";
                 setCategory(nextCategory);
@@ -191,6 +205,7 @@ export function ExpenseForm({
               aria-describedby={errors.date ? "expense-date-error" : undefined}
               aria-invalid={Boolean(errors.date)}
               id="expense-date"
+              disabled={isSubmitting}
               onChange={(event) => {
                 const nextDate = event.target.value;
                 setDate(nextDate);
@@ -211,7 +226,9 @@ export function ExpenseForm({
               备注 <span>可选</span>
             </label>
             <input
+              disabled={isSubmitting}
               id="expense-note"
+              maxLength={500}
               onChange={(event) => {
                 const nextNote = event.target.value;
                 setNote(nextNote);
@@ -226,16 +243,16 @@ export function ExpenseForm({
 
         <div className="form-actions">
           {isEditing && onDelete ? (
-            <button className="button-danger" type="button" onClick={onDelete}>
+            <button className="button-danger" disabled={isSubmitting} type="button" onClick={onDelete}>
               删除支出
             </button>
           ) : null}
           <div className="form-actions-main">
-            <button className="button-secondary" type="button" onClick={onCancel}>
+            <button className="button-secondary" disabled={isSubmitting} type="button" onClick={onCancel}>
               取消
             </button>
-            <button className="button-primary" type="submit">
-              {isEditing ? "保存修改" : "保存支出"}
+            <button className="button-primary" disabled={isSubmitting} type="submit">
+              {isSubmitting ? "正在保存…" : isEditing ? "保存修改" : "保存支出"}
             </button>
           </div>
         </div>

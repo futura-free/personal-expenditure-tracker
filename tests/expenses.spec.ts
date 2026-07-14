@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { EXPENSE_STORAGE_KEY } from "../lib/expense-storage";
+import { resetTestExpenses } from "./auth-test-helpers";
 
 const currencyFormatter = new Intl.NumberFormat("zh-CN", {
   style: "currency",
@@ -14,6 +15,10 @@ async function setStoredValue(page: Page, value: string) {
     { key: EXPENSE_STORAGE_KEY, storedValue: value },
   );
 }
+
+test.beforeEach(async ({}, testInfo) => {
+  await resetTestExpenses(testInfo.project.name);
+});
 
 test("首次进入时展示示例支出和正确汇总", async ({ page }) => {
   await page.goto("/");
@@ -55,10 +60,6 @@ test("可以添加支出并在刷新后保留", async ({ page }) => {
     .getByRole("listitem", { name: /^餐饮：/ });
   await expect(foodSummary.getByText("¥54.34", { exact: true })).toBeVisible();
 
-  await expect
-    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
-    .toContain("晚餐");
-
   await page.reload();
   await expect(page.getByRole("list", { name: "支出列表" }).getByText("晚餐")).toBeVisible();
   await expect(
@@ -96,10 +97,6 @@ test("可以编辑支出并立即更新汇总和本地数据", async ({ page }) 
     categoryList.getByRole("listitem", { name: /^购物：/ }).getByText("¥236.50"),
   ).toBeVisible();
   await expect(categoryList.getByRole("listitem", { name: /^餐饮：/ })).toHaveCount(0);
-
-  await expect
-    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
-    .toContain("更新后的午餐");
 
   await page.reload();
   await expect(page.getByRole("button", { name: "编辑支出：更新后的午餐" })).toBeVisible();
@@ -151,17 +148,6 @@ test("删除支出需要确认并在确认后持久化", async ({ page }) => {
   await expect(categoryList.getByRole("listitem")).toHaveCount(5);
   await expect(categoryList.getByRole("listitem", { name: /^餐饮：/ })).toHaveCount(0);
 
-  await expect
-    .poll(() =>
-      page.evaluate((key) => {
-        const rawValue = localStorage.getItem(key);
-        if (!rawValue) return true;
-        const value = JSON.parse(rawValue);
-        return value.expenses.some((expense: { id: string }) => expense.id === "example-001");
-      }, EXPENSE_STORAGE_KEY),
-    )
-    .toBe(false);
-
   await page.reload();
   await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
     5,
@@ -201,17 +187,6 @@ test("删除支出后可以撤销并恢复本地数据和汇总", async ({ page 
     }),
   ).toBeVisible();
 
-  await expect
-    .poll(() =>
-      page.evaluate((key) => {
-        const rawValue = localStorage.getItem(key);
-        if (!rawValue) return false;
-        const value = JSON.parse(rawValue);
-        return value.expenses.some((expense: { id: string }) => expense.id === "example-001");
-      }, EXPENSE_STORAGE_KEY),
-    )
-    .toBe(true);
-
   await page.reload();
   await expect(
     page.getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" }),
@@ -221,7 +196,7 @@ test("删除支出后可以撤销并恢复本地数据和汇总", async ({ page 
   ).toBeVisible();
 });
 
-test("多个标签页会实时同步添加、编辑、删除并安全处理损坏数据", async ({ page }) => {
+test("多个标签页会实时同步云端添加、编辑和删除", async ({ page }) => {
   await page.goto("/");
   const secondPage = await page.context().newPage();
   await secondPage.goto("/");
@@ -232,7 +207,7 @@ test("多个标签页会实时同步添加、编辑、删除并安全处理损�
   await page.getByLabel("备注 可选").fill("跨标签页晚餐");
   await page.getByRole("button", { name: "保存支出" }).click();
 
-  await expect(secondPage.getByRole("status")).toContainText("已同步另一个标签页中的更改");
+  await expect(secondPage.getByRole("status")).toContainText("已同步另一个标签页中的云端更改");
   await expect(
     secondPage.getByRole("button", { name: "编辑支出：跨标签页晚餐" }),
   ).toBeVisible();
@@ -272,13 +247,6 @@ test("多个标签页会实时同步添加、编辑、删除并安全处理损�
       .getByText("¥551.50", { exact: true }),
   ).toBeVisible();
 
-  await page.evaluate(
-    ({ key }) => localStorage.setItem(key, "{broken-cross-tab-data"),
-    { key: EXPENSE_STORAGE_KEY },
-  );
-  await expect(secondPage.getByRole("status")).toContainText(
-    "另一个标签页写入的数据无法读取",
-  );
   await expect(
     secondPage.getByRole("list", { name: "支出列表" }).getByRole("listitem"),
   ).toHaveCount(6);
@@ -383,7 +351,8 @@ test("无效金额、未选类别和空日期不能提交", async ({ page }) => 
   );
 });
 
-test("合法空数组显示空状态且不会重新载入示例", async ({ page }) => {
+test("云端没有记录时显示空状态", async ({ page }, testInfo) => {
+  await resetTestExpenses(testInfo.project.name, []);
   await setStoredValue(page, JSON.stringify({ version: 1, expenses: [] }));
   await page.goto("/");
 
@@ -396,89 +365,116 @@ test("合法空数组显示空状态且不会重新载入示例", async ({ page 
   await expect(page.getByText("共 0 笔", { exact: true })).toBeVisible();
 });
 
-test("损坏的 JSON 不会让页面崩溃", async ({ page }) => {
-  await setStoredValue(page, "{not-valid-json");
+test("损坏的本地 JSON 不会影响云端数据或被覆盖", async ({ page }) => {
+  const brokenValue = "{not-valid-json";
+  await setStoredValue(page, brokenValue);
   await page.goto("/");
 
-  await expect(page.getByRole("status")).toContainText("本地数据无法读取");
+  await expect(page.getByRole("note")).toContainText("无法读取的旧本地数据");
   await expect(page.getByRole("heading", { name: "支出明细" })).toBeVisible();
   await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
     6,
   );
-
   await expect
-    .poll(() =>
-      page.evaluate((key) => {
-        const rawValue = localStorage.getItem(key);
-        return rawValue ? JSON.parse(rawValue).version : null;
-      }, EXPENSE_STORAGE_KEY),
-    )
-    .toBe(1);
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toBe(brokenValue);
 });
 
-test("旧版裸数组和旧字段可以迁移", async ({ page }) => {
-  await page.addInitScript((key) => {
-    const now = new Date();
-    const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-    const today = localTime.toISOString().slice(0, 10);
-    localStorage.setItem(
-      key,
-      JSON.stringify([
-        {
-          id: "legacy-001",
-          amount: 20,
-          category: "餐饮",
-          date: today,
-          description: "午餐",
-          merchant: "老店",
-        },
-      ]),
-    );
-  }, EXPENSE_STORAGE_KEY);
+test("旧版本地数据会保留并明确提示尚未迁移", async ({ page }) => {
+  const legacyValue = JSON.stringify([
+    {
+      id: "legacy-001",
+      amount: 20,
+      category: "餐饮",
+      date: "2026-07-14",
+      description: "午餐",
+      merchant: "老店",
+    },
+  ]);
+  await setStoredValue(page, legacyValue);
 
   await page.goto("/");
 
-  await expect(page.getByRole("status")).toContainText("旧版本地数据已升级");
-  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toBeVisible();
+  await expect(page.getByRole("note")).toContainText("仍有 1 笔本地支出");
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toHaveCount(0);
   await expect(
-    page.getByRole("region", { name: "本月总支出" }).getByText("¥20.00", { exact: true }),
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥551.50", { exact: true }),
   ).toBeVisible();
-
   await expect
-    .poll(() =>
-      page.evaluate((key) => {
-        const rawValue = localStorage.getItem(key);
-        if (!rawValue) return null;
-        const value = JSON.parse(rawValue);
-        return { version: value.version, note: value.expenses[0]?.note };
-      }, EXPENSE_STORAGE_KEY),
-    )
-    .toEqual({ version: 1, note: "午餐 · 老店" });
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toBe(legacyValue);
 });
 
-test("部分损坏记录会被忽略并保留合法记录", async ({ page }) => {
-  await page.addInitScript((key) => {
-    const now = new Date();
-    const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-    const today = localTime.toISOString().slice(0, 10);
-    localStorage.setItem(
-      key,
-      JSON.stringify({
-        version: 1,
-        expenses: [
-          { id: "valid-001", amount: 30, category: "交通", date: today, note: "公交卡" },
-          { id: "broken-001", amount: -5, category: "错误类别", date: "not-a-date" },
-        ],
-      }),
-    );
-  }, EXPENSE_STORAGE_KEY);
+test("部分损坏的本地记录也不会污染云端列表", async ({ page }) => {
+  const mixedValue = JSON.stringify({
+    version: 1,
+    expenses: [
+      { id: "valid-001", amount: 30, category: "交通", date: "2026-07-14", note: "公交卡" },
+      { id: "broken-001", amount: -5, category: "错误类别", date: "not-a-date" },
+    ],
+  });
+  await setStoredValue(page, mixedValue);
 
   await page.goto("/");
 
-  await expect(page.getByRole("status")).toContainText("已安全忽略损坏内容");
+  await expect(page.getByRole("note")).toContainText("仍有 1 笔本地支出");
   const expenseList = page.getByRole("list", { name: "支出列表" });
-  await expect(expenseList.getByRole("listitem")).toHaveCount(1);
-  await expect(expenseList.getByText("公交卡")).toBeVisible();
+  await expect(expenseList.getByRole("listitem")).toHaveCount(6);
+  await expect(expenseList.getByText("公交卡")).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toBe(mixedValue);
+});
+
+test("云端首次载入失败时显示错误并支持重试", async ({ page }) => {
+  let failNextLoad = true;
+  await page.route("**/rest/v1/expenses**", async (route) => {
+    if (failNextLoad && route.request().method() === "GET") {
+      await route.fulfill({
+        body: JSON.stringify({
+          code: "XX000",
+          details: null,
+          hint: null,
+          message: "temporary failure",
+        }),
+        contentType: "application/json",
+        status: 400,
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "支出载入失败" })).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "支出载入失败" }),
+  ).toContainText("检查网络后重试");
+
+  failNextLoad = false;
+  await page.getByRole("button", { name: "重新载入" }).click();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(6);
+});
+
+test("云端保存失败时保留表单且不会假装成功", async ({ page }) => {
+  await page.goto("/");
+  await page.route("**/rest/v1/expenses**", async (route) => {
+    if (route.request().method() === "POST") {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+  await page.getByLabel("金额").fill("12.34");
+  await page.getByLabel("类别").selectOption("餐饮");
+  await page.getByLabel("备注 可选").fill("不会保存的记录");
+  await page.getByRole("button", { name: "保存支出" }).click();
+
+  await expect(page.getByRole("status")).toContainText("保存失败");
+  await expect(page.getByRole("heading", { name: "添加支出" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(6);
 });
 
 test("页面在当前视口内没有横向溢出", async ({ page }) => {

@@ -4,7 +4,7 @@ export const EXPENSE_STORAGE_KEY = "personal-expenditure-tracker:v1";
 
 interface ExpenseStorageV1 {
   version: 1;
-  expenses: Expense[];
+  expenses: Array<Omit<Expense, "amountCents"> & { amount: number }>;
 }
 
 export type ExpenseStorageReadResult =
@@ -38,7 +38,7 @@ function isExpenseCategory(value: unknown): value is ExpenseCategory {
   );
 }
 
-function normalizeStoredAmount(value: unknown) {
+function normalizeStoredAmountCents(value: unknown) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     return null;
   }
@@ -48,7 +48,7 @@ function normalizeStoredAmount(value: unknown) {
     return null;
   }
 
-  return cents / 100;
+  return cents;
 }
 
 function normalizeStoredExpense(value: unknown): Expense | null {
@@ -56,14 +56,14 @@ function normalizeStoredExpense(value: unknown): Expense | null {
     return null;
   }
 
-  const amount = normalizeStoredAmount(value.amount);
+  const amountCents = normalizeStoredAmountCents(value.amount);
   if (
     typeof value.id !== "string" ||
     value.id.trim() === "" ||
     typeof value.date !== "string" ||
     !isValidExpenseDate(value.date) ||
     !isExpenseCategory(value.category) ||
-    amount === null
+    amountCents === null
   ) {
     return null;
   }
@@ -83,7 +83,7 @@ function normalizeStoredExpense(value: unknown): Expense | null {
     date: value.date,
     note: note.trim(),
     category: value.category,
-    amount,
+    amountCents,
   };
 }
 
@@ -144,7 +144,13 @@ export function writeExpenseStorage(
   storage: Pick<Storage, "setItem">,
   expenses: Expense[],
 ) {
-  const value: ExpenseStorageV1 = { version: 1, expenses };
+  const value: ExpenseStorageV1 = {
+    version: 1,
+    expenses: expenses.map(({ amountCents, ...expense }) => ({
+      ...expense,
+      amount: amountCents / 100,
+    })),
+  };
 
   try {
     storage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(value));

@@ -21,6 +21,11 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  cursor: wait;
+  opacity: 0.68;
+}
+
 html {
   min-width: 320px;
   background: var(--canvas);
@@ -89,6 +94,27 @@ h1 {
   flex: none;
   align-items: center;
   gap: 12px;
+}
+
+.account-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.account-email {
+  max-width: 190px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logout-button {
+  min-height: 40px;
+  padding-inline: 14px;
 }
 
 .month-label {
@@ -227,6 +253,140 @@ select:focus-visible {
   color: var(--muted);
   text-align: center;
   box-shadow: 0 16px 48px rgb(39 60 48 / 7%);
+}
+
+.load-error-state h2 {
+  color: var(--ink);
+  font-size: 1.3rem;
+}
+
+.load-error-state p {
+  margin: 10px 0 22px;
+  line-height: 1.6;
+}
+
+.local-data-notice {
+  margin-bottom: 20px;
+  padding: 13px 16px;
+  border: 1px solid #d6e2d9;
+  border-radius: 14px;
+  background: #f7fbf8;
+  color: #4f6257;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.auth-page {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  padding: 56px 32px;
+}
+
+.auth-shell {
+  display: grid;
+  width: min(1080px, 100%);
+  margin: 0 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 500px);
+  align-items: center;
+  gap: clamp(52px, 8vw, 110px);
+}
+
+.auth-introduction h1 {
+  max-width: 620px;
+  font-size: clamp(2.9rem, 6vw, 5.4rem);
+}
+
+.auth-introduction > p:not(.eyebrow) {
+  max-width: 570px;
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: 1.02rem;
+  line-height: 1.75;
+}
+
+.auth-introduction ul {
+  display: grid;
+  gap: 12px;
+  margin: 28px 0 0;
+  padding: 0;
+  color: #405248;
+  font-size: 0.9rem;
+  list-style: none;
+}
+
+.auth-introduction li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-introduction li::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e48745;
+  box-shadow: 0 0 0 4px #f9e8dc;
+  content: "";
+}
+
+.auth-card {
+  padding: 30px;
+  border: 1px solid #dce5df;
+  border-radius: 26px;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: 0 28px 80px rgb(39 60 48 / 12%);
+  backdrop-filter: blur(14px);
+}
+
+.auth-card h2 {
+  margin-top: 7px;
+  font-size: 1.42rem;
+  letter-spacing: -0.025em;
+}
+
+.auth-feedback {
+  margin-bottom: 24px;
+  padding: 13px 14px;
+  border: 1px solid;
+  border-radius: 12px;
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.auth-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.auth-submit {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.field-hint {
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 26px 0;
+  color: #8b948f;
+  font-size: 0.72rem;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  height: 1px;
+  flex: 1;
+  background: var(--line);
+  content: "";
 }
 
 .expense-form-section {
@@ -670,6 +830,34 @@ select:focus-visible {
 }
 
 @media (max-width: 720px) {
+  .auth-page {
+    display: block;
+    padding: 36px 16px 28px;
+  }
+
+  .auth-shell {
+    display: block;
+  }
+
+  .auth-introduction h1 {
+    font-size: 2.7rem;
+  }
+
+  .auth-introduction > p:not(.eyebrow) {
+    margin-top: 18px;
+    font-size: 0.94rem;
+  }
+
+  .auth-introduction ul {
+    margin-top: 20px;
+  }
+
+  .auth-card {
+    margin-top: 32px;
+    padding: 24px 20px;
+    border-radius: 20px;
+  }
+
   .page-shell {
     padding: 36px 16px 28px;
   }
@@ -680,8 +868,18 @@ select:focus-visible {
   }
 
   .page-actions {
+    flex-wrap: wrap;
     align-items: stretch;
     margin-top: 22px;
+  }
+
+  .account-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .account-email {
+    max-width: calc(100vw - 128px);
   }
 
   h1 {
@@ -699,6 +897,10 @@ select:focus-visible {
   }
 
   .feedback-banner {
+    margin-bottom: 16px;
+  }
+
+  .local-data-notice {
     margin-bottom: 16px;
   }
 

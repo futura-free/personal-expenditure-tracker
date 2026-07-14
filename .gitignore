@@ -17,6 +17,9 @@
 .env*
 !.env.example
 
+# Supabase CLI local state
+/supabase/.temp/
+
 # misc
 .DS_Store
 *.pem
