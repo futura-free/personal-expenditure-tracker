@@ -1,0 +1,497 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { EXPENSE_STORAGE_KEY } from "../lib/expense-storage";
+
+const currencyFormatter = new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: "CNY",
+  minimumFractionDigits: 2,
+});
+
+async function setStoredValue(page: Page, value: string) {
+  await page.addInitScript(
+    ({ key, storedValue }) => localStorage.setItem(key, storedValue),
+    { key: EXPENSE_STORAGE_KEY, storedValue: value },
+  );
+}
+
+test("首次进入时展示示例支出和正确汇总", async ({ page }) => {
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "支出明细", level: 1 })).toBeVisible();
+
+  const expenseList = page.getByRole("list", { name: "支出列表" });
+  await expect(expenseList.getByRole("listitem")).toHaveCount(6);
+  await expect(expenseList.getByText("梧桐小馆 · 工作日午餐")).toBeVisible();
+
+  const monthlySummary = page.getByRole("region", { name: "本月总支出" });
+  await expect(monthlySummary.getByText("¥551.50", { exact: true })).toBeVisible();
+  await expect(monthlySummary.getByText("6 笔支出", { exact: true })).toBeVisible();
+
+  const categoryList = page.getByRole("list", { name: "本月分类支出汇总" });
+  await expect(categoryList.getByRole("listitem")).toHaveCount(6);
+});
+
+test("可以添加支出并在刷新后保留", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+
+  await expect(page.getByLabel("日期")).not.toHaveValue("");
+  await page.getByLabel("金额").fill("12.34");
+  await page.getByLabel("类别").selectOption("餐饮");
+  await page.getByLabel("备注 可选").fill("晚餐");
+  await page.getByRole("button", { name: "保存支出" }).click();
+
+  await expect(page.getByRole("status")).toContainText("支出已添加");
+  const expenseList = page.getByRole("list", { name: "支出列表" });
+  await expect(expenseList.getByRole("listitem")).toHaveCount(7);
+  await expect(expenseList.getByText("晚餐", { exact: true })).toBeVisible();
+
+  const monthlySummary = page.getByRole("region", { name: "本月总支出" });
+  await expect(monthlySummary.getByText("¥563.84", { exact: true })).toBeVisible();
+
+  const foodSummary = page
+    .getByRole("list", { name: "本月分类支出汇总" })
+    .getByRole("listitem", { name: /^餐饮：/ });
+  await expect(foodSummary.getByText("¥54.34", { exact: true })).toBeVisible();
+
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toContain("晚餐");
+
+  await page.reload();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("晚餐")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥563.84", {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test("可以编辑支出并立即更新汇总和本地数据", async ({ page }) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" })
+    .click();
+
+  await expect(page.getByRole("heading", { name: "编辑支出" })).toBeVisible();
+  await expect(page.getByLabel("金额")).toHaveValue("42");
+  await expect(page.getByLabel("类别")).toHaveValue("餐饮");
+  await expect(page.getByLabel("日期")).not.toHaveValue("");
+  await expect(page.getByLabel("备注 可选")).toHaveValue("梧桐小馆 · 工作日午餐");
+
+  await page.getByLabel("金额").fill("50.00");
+  await page.getByLabel("类别").selectOption("购物");
+  await page.getByLabel("备注 可选").fill("更新后的午餐");
+  await page.getByRole("button", { name: "保存修改" }).click();
+
+  await expect(page.getByRole("status")).toContainText("支出已更新");
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("更新后的午餐")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥559.50", { exact: true }),
+  ).toBeVisible();
+
+  const categoryList = page.getByRole("list", { name: "本月分类支出汇总" });
+  await expect(
+    categoryList.getByRole("listitem", { name: /^购物：/ }).getByText("¥236.50"),
+  ).toBeVisible();
+  await expect(categoryList.getByRole("listitem", { name: /^餐饮：/ })).toHaveCount(0);
+
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), EXPENSE_STORAGE_KEY))
+    .toContain("更新后的午餐");
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "编辑支出：更新后的午餐" })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥559.50", { exact: true }),
+  ).toBeVisible();
+});
+
+test("删除支出需要确认并在确认后持久化", async ({ page }) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" })
+    .click();
+
+  const deleteButton = page.getByRole("button", { name: "删除支出" });
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("confirm");
+    expect(dialog.message()).toContain("梧桐小馆 · 工作日午餐");
+    expect(dialog.message()).toContain("10 秒内撤销");
+    await dialog.dismiss();
+  });
+  await deleteButton.click();
+
+  await expect(page.getByRole("heading", { name: "编辑支出" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    6,
+  );
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥551.50", { exact: true }),
+  ).toBeVisible();
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await deleteButton.click();
+
+  await expect(page.getByRole("status")).toContainText("支出已删除");
+  await expect(page.getByRole("button", { name: "撤销删除" })).toBeVisible();
+  const expenseList = page.getByRole("list", { name: "支出列表" });
+  await expect(expenseList.getByRole("listitem")).toHaveCount(5);
+  await expect(
+    page.getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥509.50", { exact: true }),
+  ).toBeVisible();
+
+  const categoryList = page.getByRole("list", { name: "本月分类支出汇总" });
+  await expect(categoryList.getByRole("listitem")).toHaveCount(5);
+  await expect(categoryList.getByRole("listitem", { name: /^餐饮：/ })).toHaveCount(0);
+
+  await expect
+    .poll(() =>
+      page.evaluate((key) => {
+        const rawValue = localStorage.getItem(key);
+        if (!rawValue) return true;
+        const value = JSON.parse(rawValue);
+        return value.expenses.some((expense: { id: string }) => expense.id === "example-001");
+      }, EXPENSE_STORAGE_KEY),
+    )
+    .toBe(false);
+
+  await page.reload();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    5,
+  );
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥509.50", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "撤销删除" })).toHaveCount(0);
+});
+
+test("删除支出后可以撤销并恢复本地数据和汇总", async ({ page }) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" })
+    .click();
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "删除支出" }).click();
+
+  await page.getByRole("button", { name: "撤销删除" }).click();
+
+  await expect(page.getByRole("status")).toContainText("已恢复刚刚删除的支出");
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    6,
+  );
+  await expect(
+    page.getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥551.50", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "本月分类支出汇总" }).getByRole("listitem", {
+      name: /^餐饮：/,
+    }),
+  ).toBeVisible();
+
+  await expect
+    .poll(() =>
+      page.evaluate((key) => {
+        const rawValue = localStorage.getItem(key);
+        if (!rawValue) return false;
+        const value = JSON.parse(rawValue);
+        return value.expenses.some((expense: { id: string }) => expense.id === "example-001");
+      }, EXPENSE_STORAGE_KEY),
+    )
+    .toBe(true);
+
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥551.50", { exact: true }),
+  ).toBeVisible();
+});
+
+test("多个标签页会实时同步添加、编辑、删除并安全处理损坏数据", async ({ page }) => {
+  await page.goto("/");
+  const secondPage = await page.context().newPage();
+  await secondPage.goto("/");
+
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+  await page.getByLabel("金额").fill("15.25");
+  await page.getByLabel("类别").selectOption("餐饮");
+  await page.getByLabel("备注 可选").fill("跨标签页晚餐");
+  await page.getByRole("button", { name: "保存支出" }).click();
+
+  await expect(secondPage.getByRole("status")).toContainText("已同步另一个标签页中的更改");
+  await expect(
+    secondPage.getByRole("button", { name: "编辑支出：跨标签页晚餐" }),
+  ).toBeVisible();
+  await expect(
+    secondPage
+      .getByRole("region", { name: "本月总支出" })
+      .getByText("¥566.75", { exact: true }),
+  ).toBeVisible();
+
+  await secondPage.getByRole("button", { name: "编辑支出：跨标签页晚餐" }).click();
+  await secondPage.getByLabel("金额").fill("20.00");
+  await secondPage.getByLabel("类别").selectOption("其他");
+  await secondPage.getByLabel("备注 可选").fill("跨标签页晚餐（已编辑）");
+  await secondPage.getByRole("button", { name: "保存修改" }).click();
+
+  await expect(
+    page.getByRole("button", { name: "编辑支出：跨标签页晚餐（已编辑）" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥571.50", { exact: true }),
+  ).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "编辑支出：跨标签页晚餐（已编辑）" })
+    .click();
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "删除支出" }).click();
+
+  await expect(
+    secondPage.getByRole("button", { name: "编辑支出：跨标签页晚餐（已编辑）" }),
+  ).toHaveCount(0);
+  await expect(
+    secondPage
+      .getByRole("region", { name: "本月总支出" })
+      .getByText("¥551.50", { exact: true }),
+  ).toBeVisible();
+
+  await page.evaluate(
+    ({ key }) => localStorage.setItem(key, "{broken-cross-tab-data"),
+    { key: EXPENSE_STORAGE_KEY },
+  );
+  await expect(secondPage.getByRole("status")).toContainText(
+    "另一个标签页写入的数据无法读取",
+  );
+  await expect(
+    secondPage.getByRole("list", { name: "支出列表" }).getByRole("listitem"),
+  ).toHaveCount(6);
+});
+
+test("未保存内容在取消或切换表单前需要确认", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+  await page.getByLabel("金额").fill("12.34");
+
+  const cancelButton = page.getByRole("button", { name: "取消" }).first();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("confirm");
+    expect(dialog.message()).toContain("未保存的内容");
+    await dialog.dismiss();
+  });
+  await cancelButton.click();
+
+  await expect(page.getByRole("heading", { name: "添加支出" })).toBeVisible();
+  await expect(page.getByLabel("金额")).toHaveValue("12.34");
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await cancelButton.click();
+  await expect(page.getByRole("heading", { name: "添加支出" })).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "编辑支出：梧桐小馆 · 工作日午餐" })
+    .click();
+  await page.getByLabel("备注 可选").fill("尚未保存的午餐");
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("确定放弃并离开");
+    await dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "编辑支出：上海地铁 · 日常通勤" }).click();
+  await expect(page.getByLabel("备注 可选")).toHaveValue("尚未保存的午餐");
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "编辑支出：上海地铁 · 日常通勤" }).click();
+  await expect(page.getByLabel("备注 可选")).toHaveValue("上海地铁 · 日常通勤");
+});
+
+test("页面只在表单存在未保存内容时阻止离开", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+
+  const untouchedFormPreventsLeaving = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    return !window.dispatchEvent(event);
+  });
+  expect(untouchedFormPreventsLeaving).toBe(false);
+
+  await page.getByLabel("备注 可选").fill("尚未保存");
+  const dirtyFormPreventsLeaving = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    return !window.dispatchEvent(event);
+  });
+  expect(dirtyFormPreventsLeaving).toBe(true);
+
+  page.once("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "取消" }).first().click();
+
+  const closedFormPreventsLeaving = await page.evaluate(() => {
+    const event = new Event("beforeunload", { cancelable: true });
+    return !window.dispatchEvent(event);
+  });
+  expect(closedFormPreventsLeaving).toBe(false);
+});
+
+test("无效金额、未选类别和空日期不能提交", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "添加支出", exact: true }).click();
+
+  const submitButton = page.getByRole("button", { name: "保存支出" });
+  await submitButton.click();
+  await expect(page.getByText("请输入金额", { exact: true })).toBeVisible();
+  await expect(page.locator("#expense-category-error")).toHaveText("请选择类别");
+
+  await page.getByLabel("类别").selectOption("餐饮");
+  const amountInput = page.getByLabel("金额");
+  const invalidAmounts = ["0", "-1", "abc", "1.234"];
+
+  for (const invalidAmount of invalidAmounts) {
+    await amountInput.fill(invalidAmount);
+    await submitButton.click();
+    await expect(page.locator("#expense-amount-error")).toBeVisible();
+  }
+
+  await amountInput.fill("10.00");
+  await page.getByLabel("日期").fill("");
+  await submitButton.click();
+  await expect(page.getByText("请选择日期", { exact: true })).toBeVisible();
+
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    6,
+  );
+});
+
+test("合法空数组显示空状态且不会重新载入示例", async ({ page }) => {
+  await setStoredValue(page, JSON.stringify({ version: 1, expenses: [] }));
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "还没有支出记录" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "添加第一笔支出" })).toBeVisible();
+  await expect(page.getByText("本月暂无分类数据")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥0.00", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("共 0 笔", { exact: true })).toBeVisible();
+});
+
+test("损坏的 JSON 不会让页面崩溃", async ({ page }) => {
+  await setStoredValue(page, "{not-valid-json");
+  await page.goto("/");
+
+  await expect(page.getByRole("status")).toContainText("本地数据无法读取");
+  await expect(page.getByRole("heading", { name: "支出明细" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "支出列表" }).getByRole("listitem")).toHaveCount(
+    6,
+  );
+
+  await expect
+    .poll(() =>
+      page.evaluate((key) => {
+        const rawValue = localStorage.getItem(key);
+        return rawValue ? JSON.parse(rawValue).version : null;
+      }, EXPENSE_STORAGE_KEY),
+    )
+    .toBe(1);
+});
+
+test("旧版裸数组和旧字段可以迁移", async ({ page }) => {
+  await page.addInitScript((key) => {
+    const now = new Date();
+    const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+    const today = localTime.toISOString().slice(0, 10);
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        {
+          id: "legacy-001",
+          amount: 20,
+          category: "餐饮",
+          date: today,
+          description: "午餐",
+          merchant: "老店",
+        },
+      ]),
+    );
+  }, EXPENSE_STORAGE_KEY);
+
+  await page.goto("/");
+
+  await expect(page.getByRole("status")).toContainText("旧版本地数据已升级");
+  await expect(page.getByRole("list", { name: "支出列表" }).getByText("午餐 · 老店")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "本月总支出" }).getByText("¥20.00", { exact: true }),
+  ).toBeVisible();
+
+  await expect
+    .poll(() =>
+      page.evaluate((key) => {
+        const rawValue = localStorage.getItem(key);
+        if (!rawValue) return null;
+        const value = JSON.parse(rawValue);
+        return { version: value.version, note: value.expenses[0]?.note };
+      }, EXPENSE_STORAGE_KEY),
+    )
+    .toEqual({ version: 1, note: "午餐 · 老店" });
+});
+
+test("部分损坏记录会被忽略并保留合法记录", async ({ page }) => {
+  await page.addInitScript((key) => {
+    const now = new Date();
+    const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+    const today = localTime.toISOString().slice(0, 10);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        expenses: [
+          { id: "valid-001", amount: 30, category: "交通", date: today, note: "公交卡" },
+          { id: "broken-001", amount: -5, category: "错误类别", date: "not-a-date" },
+        ],
+      }),
+    );
+  }, EXPENSE_STORAGE_KEY);
+
+  await page.goto("/");
+
+  await expect(page.getByRole("status")).toContainText("已安全忽略损坏内容");
+  const expenseList = page.getByRole("list", { name: "支出列表" });
+  await expect(expenseList.getByRole("listitem")).toHaveCount(1);
+  await expect(expenseList.getByText("公交卡")).toBeVisible();
+});
+
+test("页面在当前视口内没有横向溢出", async ({ page }) => {
+  await page.goto("/");
+
+  const hasHorizontalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+
+  expect(hasHorizontalOverflow).toBe(false);
+  await expect(page.getByRole("button", { name: "添加支出", exact: true })).toBeVisible();
+});
+
+test("示例金额合计与预期一致", () => {
+  expect(currencyFormatter.format(551.5)).toBe("¥551.50");
+});
